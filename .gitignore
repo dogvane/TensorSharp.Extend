@@ -1,0 +1,7 @@
+bin/
+obj/
+artifacts/
+*.user
+
+# Local venv used to regenerate TensorSharp.Ops.Conv.Tests golden fixtures.
+/eng/.venv-ops-conv/

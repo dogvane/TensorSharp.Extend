@@ -1,0 +1,145 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- TensorSharp.Ops.Conv: Conv2d and Conv3d as TensorSharp ops behind a cuDNN-style API.
+       The ops are injected into TensorSharp's op registry (OpRegistry.RegisterAssembly), so
+       neither TensorSharp.Core nor the CUDA backend is changed for them. The CUDA kernels
+       live in native/kernels and are compiled by the targets below into PTX plus a fatbin,
+       loaded through the driver API like the backend's own kernels. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>true</IsPackable>
+    <Description>Conv2d and Conv3d ops for TensorSharp behind a cuDNN-style API, injected into the op registry, with CUDA kernels (F32, NCHW / NCDHW).</Description>
+    <PackageTags>$(TensorSharpPackageTags);conv;conv2d;conv3d;cuda;implicit-gemm</PackageTags>
+    <RootNamespace>TensorSharp.Conv</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\TensorSharp\TensorSharp.Core\TensorSharp.Core.csproj" />
+    <ProjectReference Include="..\..\TensorSharp\TensorSharp.Backends.Cuda\TensorSharp.Backends.Cuda.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TensorSharp.Ops.Conv.Tests" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <!-- The CUDA toolkit that compiles these kernels and whose cuBLAS the GEMM algorithm
+         loads. It is independent of the backend's own build: the backend wants CUDA 13,
+         these kernels are built against CUDA 12.4 (their compute_75 PTX is JIT-compiled by
+         every CUDA 12 and 13 driver). Override with -p:ConvCudaRoot=&lt;toolkit root&gt; or
+         -p:ConvNvcc=&lt;nvcc path&gt;. Order: the property, CUDA_PATH_V12_4, the default
+         CUDA 12.4 install, CUDA_PATH. -->
+    <ConvCudaRoot Condition="'$(ConvCudaRoot)' == '' And '$(CUDA_PATH_V12_4)' != ''">$(CUDA_PATH_V12_4)</ConvCudaRoot>
+    <ConvCudaRoot Condition="'$(ConvCudaRoot)' == '' And Exists('C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.4')">C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.4</ConvCudaRoot>
+    <ConvCudaRoot Condition="'$(ConvCudaRoot)' == ''">$(CUDA_PATH)</ConvCudaRoot>
+    <ConvNvcc Condition="'$(ConvNvcc)' == '' And '$(ConvCudaRoot)' != '' And '$(OS)' == 'Windows_NT'">$(ConvCudaRoot)\bin\nvcc.exe</ConvNvcc>
+    <ConvNvcc Condition="'$(ConvNvcc)' == '' And '$(ConvCudaRoot)' != ''">$(ConvCudaRoot)/bin/nvcc</ConvNvcc>
+    <ConvNvcc Condition="'$(ConvNvcc)' == ''">nvcc</ConvNvcc>
+    <!-- The fatbin carries SASS for these architectures (Turing, Ampere, Ada) and PTX for
+         ConvCudaPtxArch, which a driver JIT-compiles on anything newer. CUDA 12.4 compiles
+         up to sm_90; narrow the list when building with an older toolkit. -->
+    <ConvCudaSassArchitectures Condition="'$(ConvCudaSassArchitectures)' == ''">75;86;89</ConvCudaSassArchitectures>
+    <ConvCudaPtxArch Condition="'$(ConvCudaPtxArch)' == ''">75</ConvCudaPtxArch>
+    <ConvNvccFlags Condition="'$(ConvNvccFlags)' == ''">-O3 --extra-device-vectorization</ConvNvccFlags>
+    <ConvKernelName>tensorsharp_conv_kernels</ConvKernelName>
+    <ConvKernelSource>$(MSBuildProjectDirectory)\native\kernels\$(ConvKernelName).cu</ConvKernelSource>
+    <ConvCommittedPtxDir>$(MSBuildProjectDirectory)\native\ptx</ConvCommittedPtxDir>
+    <ConvPtxOutDir>$(MSBuildProjectDirectory)\obj\conv_ptx</ConvPtxOutDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ConvKernelHeader Include="native\kernels\*.cuh" />
+    <ConvSassArch Include="$(ConvCudaSassArchitectures)" />
+    <!-- What the build puts beside the output: the kernels as built (above) or the committed
+         PTX baseline. Listed here so the content target can batch a link onto each file. -->
+    <ConvKernelOutput Include="$(ConvPtxOutDir)\$(ConvKernelName).ptx;$(ConvPtxOutDir)\$(ConvKernelName).fatbin;$(ConvPtxOutDir)\$(ConvKernelName).fatbin.sha256;$(ConvPtxOutDir)\$(ConvKernelName).toolkit.txt" />
+    <ConvKernelBaseline Include="$(ConvCommittedPtxDir)\$(ConvKernelName).ptx" />
+  </ItemGroup>
+
+  <!-- Which nvcc and host compiler the compile targets run; records the toolkit version
+       beside the kernels (the GEMM algorithm's cuBLAS DLL is picked by it at run time). -->
+  <Target Name="ConvResolveToolchain" BeforeTargets="AssignTargetPaths;BeforeBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="&quot;$(ConvNvcc)&quot; --version" IgnoreExitCode="true" ConsoleToMSBuild="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="_ConvNvccExitCode" />
+      <Output TaskParameter="ConsoleOutput" PropertyName="_ConvNvccVersionText" />
+    </Exec>
+    <PropertyGroup>
+      <_ConvCudaMajor>$([System.Text.RegularExpressions.Regex]::Match('$(_ConvNvccVersionText)', 'release (\d+)\.(\d+),').Groups[1].Value)</_ConvCudaMajor>
+      <_ConvCudaMinor>$([System.Text.RegularExpressions.Regex]::Match('$(_ConvNvccVersionText)', 'release (\d+)\.(\d+),').Groups[2].Value)</_ConvCudaMinor>
+      <_ConvNvccFound Condition="'$(_ConvNvccExitCode)' == '0' And '$(_ConvCudaMajor)' != ''">true</_ConvNvccFound>
+      <_ConvNvccFound Condition="'$(_ConvNvccFound)' != 'true'">false</_ConvNvccFound>
+    </PropertyGroup>
+    <!-- vswhere -all: an instance the installer flags "incomplete" after an interrupted
+         update still has a working cl.exe, and a latest-only query skips it. -->
+    <Exec Condition="'$(_ConvNvccFound)' == 'true' And '$(OS)' == 'Windows_NT'"
+          Command="for /f &quot;delims=&quot; %%i in ('&quot;%25ProgramFiles(x86)%25\Microsoft Visual Studio\Installer\vswhere.exe&quot; -all -prerelease -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find VC\Tools\MSVC\**\bin\Hostx64\x64\cl.exe') do @echo %%~dpi"
+          ConsoleToMSBuild="true" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_ConvClDirRaw" />
+    </Exec>
+    <!-- vswhere prints one line per toolset and Exec joins them with ';': keep the first
+         (oldest), the one a given nvcc is sure to accept. nvcc runs it as its host compiler;
+         an MSVC 14.5x toolset is newer than current toolkits accept, which the last flag
+         lets through (a no-op once a toolkit supports it). -->
+    <PropertyGroup>
+      <_ConvClDir Condition="'$(_ConvClDirRaw)' != ''">$(_ConvClDirRaw.Split(';')[0].Trim().TrimEnd('\'))</_ConvClDir>
+      <_ConvClBindir Condition="'$(_ConvClDir)' != ''">--compiler-bindir &quot;$(_ConvClDir)&quot;</_ConvClBindir>
+      <_ConvAllowNewerMsvc Condition="'$(_ConvClDir)' != '' And $([System.Text.RegularExpressions.Regex]::IsMatch('$(_ConvClDir)', 'MSVC\\14\.[5-9][0-9]'))">-allow-unsupported-compiler</_ConvAllowNewerMsvc>
+    </PropertyGroup>
+    <MakeDir Directories="$(ConvPtxOutDir)" Condition="'$(_ConvNvccFound)' == 'true'" />
+    <WriteLinesToFile Condition="'$(_ConvNvccFound)' == 'true'"
+                      File="$(ConvPtxOutDir)\$(ConvKernelName).toolkit.txt"
+                      Lines="$(_ConvCudaMajor).$(_ConvCudaMinor);$(ConvCudaRoot)"
+                      Overwrite="true" />
+    <Message Condition="'$(_ConvNvccFound)' == 'true'" Importance="high"
+             Text="TensorSharp.Ops.Conv: kernels built by nvcc $(_ConvCudaMajor).$(_ConvCudaMinor) ($(ConvNvcc)), host compiler $(_ConvClDir)" />
+    <Message Condition="'$(_ConvNvccFound)' != 'true'" Importance="high"
+             Text="TensorSharp.Ops.Conv: nvcc not found at '$(ConvNvcc)'; using the committed PTX baseline (native\ptx)." />
+  </Target>
+
+  <PropertyGroup>
+    <_ConvGencode>@(ConvSassArch->'-gencode arch=compute_%(Identity),code=sm_%(Identity)', ' ') -gencode arch=compute_$(ConvCudaPtxArch),code=compute_$(ConvCudaPtxArch)</_ConvGencode>
+  </PropertyGroup>
+
+  <!-- The kernels are self-contained (CUDA headers only), so this is two nvcc runs from
+       the same source: PTX (what no-nvcc machines JIT) and a fatbin (SASS for the
+       architectures above, plus that PTX). The sidecar records the PTX's SHA-256: the
+       backend's module loader takes the fatbin only beside the PTX of its own build. -->
+  <Target Name="ConvCompileKernels" BeforeTargets="BeforeBuild" DependsOnTargets="ConvResolveToolchain"
+          Condition="'$(DesignTimeBuild)' != 'true' And '$(_ConvNvccFound)' == 'true'"
+          Inputs="$(ConvKernelSource);@(ConvKernelHeader);$(MSBuildProjectFullPath)"
+          Outputs="$(ConvPtxOutDir)\$(ConvKernelName).ptx;$(ConvPtxOutDir)\$(ConvKernelName).fatbin;$(ConvPtxOutDir)\$(ConvKernelName).fatbin.sha256">
+    <Message Importance="high" Text="TensorSharp.Ops.Conv: compiling $(ConvKernelName).cu (PTX compute_$(ConvCudaPtxArch), SASS sm_$([System.String]::Copy('$(ConvCudaSassArchitectures)').Replace(';', ', sm_')))" />
+    <Exec Command="&quot;$(ConvNvcc)&quot; -ptx -arch=compute_$(ConvCudaPtxArch) $(ConvNvccFlags) $(_ConvClBindir) $(_ConvAllowNewerMsvc) -o &quot;$(ConvPtxOutDir)\$(ConvKernelName).ptx&quot; &quot;$(ConvKernelSource)&quot;" />
+    <Exec Command="&quot;$(ConvNvcc)&quot; -fatbin $(_ConvGencode) $(ConvNvccFlags) $(_ConvClBindir) $(_ConvAllowNewerMsvc) -o &quot;$(ConvPtxOutDir)\$(ConvKernelName).fatbin&quot; &quot;$(ConvKernelSource)&quot;" />
+    <GetFileHash Files="$(ConvPtxOutDir)\$(ConvKernelName).ptx" Algorithm="SHA256" HashEncoding="hex">
+      <Output TaskParameter="Items" ItemName="_ConvPtxHash" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(ConvPtxOutDir)\$(ConvKernelName).fatbin.sha256"
+                      Lines="@(_ConvPtxHash->'%(FileHash)')"
+                      Overwrite="true" />
+    <ItemGroup>
+      <FileWrites Include="$(ConvPtxOutDir)\$(ConvKernelName).ptx;$(ConvPtxOutDir)\$(ConvKernelName).fatbin;$(ConvPtxOutDir)\$(ConvKernelName).fatbin.sha256;$(ConvPtxOutDir)\$(ConvKernelName).toolkit.txt" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The kernels reach this project's output, referencing projects and publish layouts
+       as cuda_kernels\, the folder the backend's own kernels live in. Hooked before
+       AssignTargetPaths so they flow through GetCopyToOutputDirectoryItems. -->
+  <Target Name="ConvSelectKernelContent" BeforeTargets="AssignTargetPaths" DependsOnTargets="ConvResolveToolchain" Condition="'$(DesignTimeBuild)' != 'true'">
+    <ItemGroup Condition="'$(_ConvNvccFound)' == 'true'">
+      <Content Include="@(ConvKernelOutput)">
+        <Link>cuda_kernels\%(Filename)%(Extension)</Link>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      </Content>
+    </ItemGroup>
+    <ItemGroup Condition="'$(_ConvNvccFound)' != 'true' And Exists('$(ConvCommittedPtxDir)\$(ConvKernelName).ptx')">
+      <Content Include="@(ConvKernelBaseline)">
+        <Link>cuda_kernels\%(Filename)%(Extension)</Link>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      </Content>
+    </ItemGroup>
+  </Target>
+
+</Project>

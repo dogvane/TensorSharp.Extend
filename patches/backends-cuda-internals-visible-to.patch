@@ -1,0 +1,9 @@
+diff --git a/TensorSharp.Backends.Cuda/Properties/AssemblyInfo.cs b/TensorSharp.Backends.Cuda/Properties/AssemblyInfo.cs
+index 5b406513..57c0b3c2 100644
+--- a/TensorSharp.Backends.Cuda/Properties/AssemblyInfo.cs
++++ b/TensorSharp.Backends.Cuda/Properties/AssemblyInfo.cs
+@@ -6,3 +6,4 @@ using System.Runtime.CompilerServices;
+ [assembly: InternalsVisibleTo("Ltx25AttentionProbe")]
+ [assembly: InternalsVisibleTo("PromptAttentionProbe")]
+ [assembly: InternalsVisibleTo("LongContextQualityProbe")]
++[assembly: InternalsVisibleTo("TensorSharp.Ops.Conv")]

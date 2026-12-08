@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="TensorSharp.Ops.Conv/TensorSharp.Ops.Conv.csproj" />
+  <Project Path="TensorSharp.Ops.Conv.Tests/TensorSharp.Ops.Conv.Tests.csproj" />
+  <Project Path="TensorSharp.Ops.ConvNet/TensorSharp.Ops.ConvNet.csproj" />
+  <Project Path="benchmarks/ConvBench/ConvBench.csproj" />
+  <Project Path="benchmarks/ResNet50Check/ResNet50Check.csproj" />
+</Solution>

@@ -1,0 +1,11 @@
+<Project>
+  <!-- The engine clone (../TensorSharp) grants LangVersion/Nullable/AllowUnsafeBlocks
+       repo-wide through its own Directory.Build.props, which does not reach this
+       directory: the projects here were developed under those settings, so the same
+       three live here. -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+</Project>
